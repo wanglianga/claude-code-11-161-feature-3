@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/expenses", tags=["expenses"])
 def submit_expense(body: ExpenseIn, db: Session = Depends(get_db),
                    user: User = Depends(current_user)):
     require_roles(user, ("project_owner",))
-    if body.purpose_code not in ("meal", "transport", "medicine", "tuition"):
+    if body.purpose_code not in ("meal", "transport", "medicine", "tuition", "training"):
         raise HTTPException(422, "用途代码非法")
     expense = Expense(
         project_id=body.project_id,
@@ -31,6 +31,7 @@ def submit_expense(body: ExpenseIn, db: Session = Depends(get_db),
         payee=body.payee,
         amount_cents=body.amount_cents,
         currency=body.currency,
+        service_record_code=body.service_record_code,
         status="submitted",
     )
     db.add(expense)

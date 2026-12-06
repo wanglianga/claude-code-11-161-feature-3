@@ -114,6 +114,8 @@ class ExpenseIn(BaseModel):
     payee: str
     amount_cents: int = Field(gt=0)
     currency: str = "CNY"
+    # 可选：关联的服务登记号；填写时财务付款前必须核对该成果已裁定
+    service_record_code: str = ""
 
 
 class ReviewIn(BaseModel):
@@ -139,6 +141,7 @@ class ExpenseOut(BaseModel):
     status: str
     review_note: str
     public: bool
+    service_record_code: str = ""
 
 
 class FundCandidate(BaseModel):
@@ -176,6 +179,8 @@ class PayIn(BaseModel):
     shares: list[ShareItem] | None = None
     sim_outcome: str = "unknown"   # success / failed / unknown，模拟端预置结果
     payee: str | None = None
+    # 关联服务登记的支出必须绑定主管生成的拨付资格编号
+    eligibility_code: str | None = None
 
 
 class PaymentOut(BaseModel):
@@ -260,3 +265,198 @@ class ConservationReport(BaseModel):
 
 
 AllocationPreviewOut.model_rebuild()
+
+
+# ==========================================================
+# 成果约定、服务登记、独立核验、成果裁定与拨付资格
+# ==========================================================
+class OutcomeAgreementIn(BaseModel):
+    project_id: int
+    code: str
+    title: str
+    service_scope: str
+    purpose_code: str = "training"
+    min_sessions_per_person: int = Field(default=2, ge=1)
+    target_distinct_beneficiaries: int = Field(gt=0)
+    amount_cents: int = Field(gt=0)
+    currency: str = "CNY"
+
+
+class OutcomeAgreementOut(BaseModel):
+    id: int
+    project_id: int
+    code: str
+    title: str
+    service_scope: str
+    purpose_code: str
+    min_sessions_per_person: int
+    target_distinct_beneficiaries: int
+    amount_cents: int
+    currency: str
+    status: str
+
+
+class BeneficiaryIn(BaseModel):
+    project_id: int
+    stable_person_no: str
+    participant_alias: str
+    service_scope: str
+
+
+class BeneficiaryOut(BaseModel):
+    id: int
+    project_id: int
+    participant_alias: str
+    service_scope: str
+    has_stable_person_no: bool = True
+
+
+class SessionIn(BaseModel):
+    project_id: int
+    code: str
+    title: str
+    service_scope: str
+    started_at: dt.datetime
+    ended_at: dt.datetime
+    duration_minutes: int = Field(default=60, gt=0)
+    verify_checklist: str = ""
+
+    @field_validator("ended_at")
+    @classmethod
+    def _check_end(cls, v, info):
+        start = info.data.get("started_at")
+        if start and v <= start:
+            raise ValueError("实际服务必须有开始与结束，结束时间须晚于开始")
+        return v
+
+
+class SessionOut(BaseModel):
+    id: int
+    project_id: int
+    code: str
+    title: str
+    service_scope: str
+    started_at: dt.datetime
+    ended_at: dt.datetime
+    duration_minutes: int
+    verify_checklist: str
+    status: str
+
+
+class AttendanceImportIn(BaseModel):
+    """执行方按代号导入出席。重复导入同一场同一人只计一条；跨项目代号不合并。"""
+    project_id: int
+    session_code: str
+    session_date: dt.date
+    rows: list[dict] = Field(default_factory=list)  # [{participant_alias, source_ref}]
+
+
+class VerificationFrontier(BaseModel):
+    fact_id: int
+    participant_alias: str
+    session_code: str
+    status: str
+    minutes_spent: int
+
+
+class VerificationWorkloadOut(BaseModel):
+    """核验工作量：按逐人逐场事实计首次联络尝试（每 2 分钟）。"""
+    total_facts: int
+    attempts: int
+    minutes_spent: int
+    awaiting: int
+    confirmed: int
+    unreached: int
+    denied: int
+
+
+class AttemptIn(BaseModel):
+    fact_id: int
+    # confirmed / denied / unreached（denied 需 note 说明理由）
+    status: str
+    note: str = ""
+
+
+class SessionVerifyOut(BaseModel):
+    session_id: int
+    session_code: str
+    facts_total: int
+    confirmed: int
+    awaiting: int
+    unreached: int
+    denied: int
+    minutes_spent: int
+    frontier: list[VerificationFrontier]
+
+
+class PersonSessionTrace(BaseModel):
+    participant_alias: str
+    stable_person_no: str
+    sessions_confirmed: int
+    sessions_required: int
+    counts_toward_target: bool
+    detail: list[dict]
+
+
+class AgreementComputationOut(BaseModel):
+    agreement_id: int
+    target_distinct_beneficiaries: int
+    min_sessions_per_person: int
+    distinct_confirmed_qualified: int
+    pending_evidence: int
+    confirmed_one_only: int
+    traces: list[PersonSessionTrace]
+    target_met: bool
+    note: str
+
+
+class RulingIn(BaseModel):
+    agreement_id: int
+    note: str = ""
+
+
+class RulingOut(BaseModel):
+    id: int
+    agreement_id: int
+    status: str
+    computed_distinct: int
+    target_distinct: int
+    eligibility_amount_cents: int
+    note: str
+    eligibilities: list[dict] = Field(default_factory=list)
+
+
+class EligibilityOut(BaseModel):
+    id: int
+    code: str
+    agreement_id: int
+    ruling_id: int
+    amount_cents: int
+    currency: str
+    status: str
+    used_by_payment_id: int | None
+    impact_case_ref: str
+
+
+class EligibilityPayIn(BaseModel):
+    code: str
+    expense_id: int
+    sim_outcome: str = "unknown"
+    shares: list[ShareItem] | None = None
+
+
+class PersonCorrectionIn(BaseModel):
+    project_id: int
+    duplicate_beneficiary_id: int
+    canonical_beneficiary_id: int
+    reason: str
+
+
+class PersonCorrectionOut(BaseModel):
+    id: int
+    merged_person_no: str
+    recalculated_agreement_id: int | None
+    recalculated_distinct: int | None
+    impact_case_ref: str
+    revoked_eligibility_ids: list[int] = Field(default_factory=list)
+    affected_paid_eligibility_ids: list[int] = Field(default_factory=list)

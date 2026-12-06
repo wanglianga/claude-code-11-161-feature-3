@@ -130,7 +130,8 @@ def pay(body: PayIn, db: Session = Depends(get_db),
         shares_in = [s.model_dump() for s in body.shares]
     try:
         payment = create_payment(
-            db, expense, user, body.sim_outcome, shares_in, body.payee)
+            db, expense, user, body.sim_outcome, shares_in, body.payee,
+            body.eligibility_code)
     except BizError as e:
         raise HTTPException(409, e.message)
     db.commit()

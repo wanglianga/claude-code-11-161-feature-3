@@ -86,6 +86,8 @@ export default function DonorPage() {
         </div>
       </Card>
 
+      <DonorAggregate />
+
       <Card title="我的钱用在了哪些获准公开的用途（看不到收款主体/受助名单与其他捐方）">
         <Table
           columns={[
@@ -284,5 +286,35 @@ function FundActions({ fundId, used, frozen, onDone }: {
       {msg && <div className="ok-line">{msg}</div>}
       <ErrorLine message={err} />
     </div>
+  )
+}
+
+
+/** 获准聚合成果：只给人数/目标/场次聚合，不含代号、自然人号、电话。 */
+function DonorAggregate() {
+  const [data, setData] = useState<any | null>(null)
+  useEffect(() => {
+    api.get<any>('/api/outcomes/donor-aggregate?project_id=1').then(setData).catch(() => undefined)
+  }, [])
+  if (!data) return null
+  return (
+    <Card title="获准公开的聚合成果（仅人数/场次数，无受助人名单、电话、身份映射）">
+      <Table
+        columns={[
+          { key: 'title', label: '成果约定' },
+          { key: 'service_scope', label: '服务范围' },
+          { key: 'distinct_confirmed_qualified', label: '达标不同人数' },
+          { key: 'target_distinct_beneficiaries', label: '目标人数' },
+          { key: 'min_sessions_per_person', label: '每人最低场次' },
+          { key: 'pending_evidence', label: '证据待补' },
+          {
+            key: 'target_met', label: '目标',
+            render: (r) => r.target_met ? <Badge tone="ok">已达标</Badge> : <Badge tone="warn">未达标</Badge>,
+          },
+        ]}
+        rows={data.agreements}
+      />
+      <p className="sub muted-text">{data.privacy}</p>
+    </Card>
   )
 }

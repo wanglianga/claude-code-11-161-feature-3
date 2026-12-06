@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
-  AllocationPreview, api, ConservationReport, Expense, Fund, Payment,
+  AllocationPreview, api, ConservationReport, Eligibility, Expense, Fund, Payment,
   PURPOSE_LABEL, STATUS_LABEL, yuan, useRefresh,
 } from '../api'
 import { Badge, Card, ErrorLine, Field, Table } from '../components/ui'
@@ -10,7 +10,8 @@ export default function FinancePage({ adminMode = false }: { adminMode?: boolean
   const [tab, setTab] = useState('verify')
   const tabs = [
     ['verify', '到账核实'], ['funds', '基金与承接'], ['pay', '付款与查询'],
-    ['refund', '真实退回'], ['conservation', '守恒与结项'], ...(adminMode ? [['audit', '审计日志']] : []),
+    ['eligibility', '拨付资格'], ['refund', '真实退回'],
+    ['conservation', '守恒与结项'], ...(adminMode ? [['audit', '审计日志']] : []),
   ] as const
 
   return (
@@ -23,6 +24,7 @@ export default function FinancePage({ adminMode = false }: { adminMode?: boolean
       {tab === 'verify' && <VerifyTab tick={tick} refresh={refresh} />}
       {tab === 'funds' && <FundsTab tick={tick} />}
       {tab === 'pay' && <PayTab tick={tick} refresh={refresh} />}
+      {tab === 'eligibility' && <EligibilityTab tick={tick} refresh={refresh} />}
       {tab === 'refund' && <RefundTab tick={tick} refresh={refresh} />}
       {tab === 'conservation' && <ConservationTab tick={tick} refresh={refresh} />}
       {tab === 'audit' && <AuditTab tick={tick} />}
@@ -157,10 +159,14 @@ function PayTab({ refresh }: { tick: number; refresh: () => void }) {
   const [outcome, setOutcome] = useState('unknown')
   const [preview, setPreview] = useState<AllocationPreview | null>(null)
   const [customShares, setCustomShares] = useState<Record<number, string>>({})
+  const [eligibilities, setEligibilities] = useState<Eligibility[]>([])
+  const [eligCode, setEligCode] = useState('')
 
   const load = () => {
     api.get<Expense[]>('/api/expenses').then(setExpenses)
     api.get<Payment[]>('/api/finance/payments').then(setPayments)
+    api.get<Eligibility[]>('/api/outcomes/eligibilities?project_id=1')
+      .then(setEligibilities).catch(() => undefined)
   }
   useEffect(load, [])
 
@@ -190,6 +196,7 @@ function PayTab({ refresh }: { tick: number; refresh: () => void }) {
     try {
       const p = await api.post<Payment>('/api/finance/payments', {
         expense_id: eid, sim_outcome: outcome, shares,
+        eligibility_code: eligCode || null,
       })
       setMsg(`付款单 ${p.payment_no} 已创建并锁定 ${shares.length} 条份额；请在下方凭原付款号查询结果`)
       refresh(); load()
@@ -214,6 +221,16 @@ function PayTab({ refresh }: { tick: number; refresh: () => void }) {
             <select value={eid} onChange={(e) => setEid(e.target.value ? +e.target.value : '')}>
               <option value="">— 请选择 —</option>
               {payable.map((e) => <option key={e.id} value={e.id}>#{e.id} {PURPOSE_LABEL[e.purpose_code]} {e.reason}</option>)}
+            </select>
+          </Field>
+          <Field label="绑定拨付资格（关联服务登记的支出必选）">
+            <select value={eligCode} onChange={(e) => setEligCode(e.target.value)}>
+              <option value="">— 不绑定（仅未关联服务登记的支出） —</option>
+              {eligibilities.filter((e) => e.status === 'generated').map((e) => (
+                <option key={e.id} value={e.code}>
+                  {e.code} {yuan(e.amount_cents)}（约定#{e.agreement_id}）
+                </option>
+              ))}
             </select>
           </Field>
           <Field label="模拟银行预置结果">
@@ -452,5 +469,95 @@ function AuditTab({ tick }: { tick: number }) {
         rows={rows}
       />
     </Card>
+  )
+}
+
+
+/* ----------------------------------------------------------- 拨付资格 */
+function EligibilityTab({ refresh }: { tick: number; refresh: () => void }) {
+  const [rows, setRows] = useState<Eligibility[]>([])
+  const [expenses, setExpenses] = useState<Expense[]>([])
+  const [err, setErr] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+  const [form, setForm] = useState({ code: '', expense_id: '', outcome: 'unknown' })
+  const [sharesText, setSharesText] = useState('')
+  const load = () => {
+    api.get<Eligibility[]>('/api/outcomes/eligibilities?project_id=1').then(setRows)
+    api.get<Expense[]>('/api/expenses').then(setExpenses)
+  }
+  useEffect(load, [])
+
+  async function payWithEligibility() {
+    setErr(null); setMsg(null)
+    try {
+      const p = await api.post<Payment>('/api/finance/payments', {
+        expense_id: +form.expense_id, sim_outcome: form.outcome,
+        eligibility_code: form.code,
+        shares: sharesText.trim()
+          ? sharesText.split(',').map((x) => {
+            const [fid, amt] = x.split(':')
+            return { fund_id: +fid, amount_cents: Math.round(parseFloat(amt) * 100) }
+          })
+          : null,
+      })
+      setMsg(`已绑定资格 ${form.code} 并生成付款单 ${p.payment_no}；随后到「付款与查询」凭原号查询`)
+      refresh(); load()
+    } catch (e: any) { setErr(e.message) }
+  }
+
+  return (
+    <div className="page-grid">
+      <Card title="拨付资格清单（主管审核成果后生成；财务核基金用途/余额后实际付款才算拨出）">
+        <Table
+          columns={[
+            { key: 'code', label: '资格编号' },
+            { key: 'agreement_id', label: '约定#' },
+            { key: 'amount_cents', label: '金额', render: (r) => yuan(r.amount_cents) },
+            {
+              key: 'status', label: '状态',
+              render: (r) => <Badge tone={r.status === 'generated' ? 'warn'
+                : r.status === 'used' ? 'warn' : r.status === 'eligibility_paid' ? 'ok' : 'bad'}>
+                {STATUS_LABEL[r.status] ?? r.status}</Badge>,
+            },
+            { key: 'used_by_payment_id', label: '占用付款#' },
+            { key: 'impact_case_ref', label: '影响案件号' },
+          ]}
+          rows={rows}
+        />
+      </Card>
+      <Card title="凭资格发起付款（同一资格不能被两张付款单复用；未核部分不可按比例拆付）">
+        <div className="form-grid">
+          <Field label="拨付资格">
+            <select value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })}>
+              <option value="">— 选择 —</option>
+              {rows.filter((r) => r.status === 'generated')
+                .map((r) => <option key={r.id} value={r.code}>{r.code}（{yuan(r.amount_cents)}）</option>)}
+            </select>
+          </Field>
+          <Field label="关联服务登记的支出">
+            <select value={form.expense_id} onChange={(e) => setForm({ ...form, expense_id: e.target.value })}>
+              <option value="">— 选择 —</option>
+              {expenses.filter((e) => ['approved', 'partially_paid'].includes(e.status)
+                && e.service_record_code).map((e) => (
+                <option key={e.id} value={e.id}>#{e.id} {PURPOSE_LABEL[e.purpose_code] || e.purpose_code}（{yuan(e.amount_cents)}）</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="模拟银行结果">
+            <select value={form.outcome} onChange={(e) => setForm({ ...form, outcome: e.target.value })}>
+              <option value="unknown">暂未知</option>
+              <option value="success">确认成功</option>
+              <option value="failed">明确失败（释放资格）</option>
+            </select>
+          </Field>
+          <Field label="自定义份额（可选，如 1:80,2:20，元）">
+            <input value={sharesText} onChange={(e) => setSharesText(e.target.value)} />
+          </Field>
+        </div>
+        <button className="btn primary" onClick={payWithEligibility}>绑定资格并付款</button>
+        {msg && <div className="ok-line">{msg}</div>}
+        <ErrorLine message={err} />
+      </Card>
+    </div>
   )
 }

@@ -148,6 +148,7 @@ def create_payment(
     sim_outcome: str,
     shares_in: list[dict] | None = None,
     payee_override: str | None = None,
+    eligibility_code: str | None = None,
 ) -> Payment:
     if sim_outcome not in ("success", "failed", "unknown"):
         raise BizError("模拟结果只能是 success / failed / unknown")
@@ -156,6 +157,24 @@ def create_payment(
     project = db.get(Project, expense.project_id)
     if project.status != "active":
         raise BizError(f"项目状态 {project.status}，不得新发起付款")
+
+    # 分期付款关联：关联服务登记的支出，必须绑定主管生成的可申请资助资格，
+    # 且资格须已核定成果；未核部分不可按比例擅自分拆付款。
+    from .services_outcomes import (
+        eligibility_for_expense, validate_eligibility_usable,
+    )
+    pre = eligibility_for_expense(db, expense)
+    if pre["required"] and not pre["ok"]:
+        raise BizError(pre["reason"] + "（须主管先审核成果并生成拨付资格）")
+    if pre["required"] and not eligibility_code:
+        raise BizError(
+            f"该支出关联服务登记 {expense.service_record_code}，"
+            "付款须绑定主管生成的拨付资格编号")
+    if not pre["required"] and eligibility_code:
+        raise BizError("该支出未关联服务登记，不能绑定拨付资格")
+    # 尽早校验资格本身可用（未撤销/未占用/未拨出），再分配基金
+    if eligibility_code:
+        validate_eligibility_usable(db, eligibility_code, expense)
 
     # 存在处理中/未知付款时禁止重发，防止吃掉同一份余额
     outstanding_payments = db.scalars(
@@ -226,6 +245,10 @@ def create_payment(
             status="reserved",
         ))
 
+    if eligibility_code:
+        from .services_outcomes import reserve_eligibility
+        reserve_eligibility(db, eligibility_code, payment, expense)
+
     # 虚构银行端预置演练结果
     db.add(SimBankRecord(
         ref_no=payment.payment_no,
@@ -295,6 +318,12 @@ def poll_payment(db: Session, payment_no: str, actor: User,
         payment.fail_reason = (bank.note if bank and bank.note else "银行端明确失败")
 
     _refresh_expense_status(db, payment.expense_id)
+    # 拨付资格联动：成功 -> 资格标记已付；失败 -> 释放回可用（同一固定金额，不生成新金额）
+    from .services_outcomes import mark_eligibility_paid, release_eligibility
+    if outcome == "success":
+        mark_eligibility_paid(db, payment)
+    else:
+        release_eligibility(db, payment, "付款明确失败")
     write_log(db, actor.id, "payment_poll", {
         "payment_no": payment_no, "outcome": outcome,
         "share_count": len(shares),
